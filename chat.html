@@ -1166,8 +1166,12 @@
       console.error('Error al enviar mensaje:', error);
       if (msgDiv) msgDiv.remove();
       await refreshMuteStatus();
-      if (muteUntilMs > Date.now()) appendSystemNotice(muteMessage());
-      else appendSystemNotice('⚠️ No se pudo enviar el mensaje. Inténtalo de nuevo.');
+      if (muteUntilMs > Date.now()) {
+        appendSystemNotice(muteMessage());
+        return;
+      }
+      const detail = (error && (error.message || error.details || error.hint)) ? String(error.message || error.details || error.hint) : '';
+      appendSystemNotice(detail ? `⚠️ No se pudo enviar el mensaje: ${detail}` : '⚠️ No se pudo enviar el mensaje. Inténtalo de nuevo.');
     }
 
     // Aviso en vivo al usuario afectado (el estado real siempre se confirma con el servidor)
@@ -1330,7 +1334,8 @@
         await sendMediaMessage('', { image_url: pub.publicUrl });
       } catch (err) {
         console.error('Error al subir imagen:', err);
-        appendSystemNotice('⚠️ No se pudo enviar la imagen. Inténtalo de nuevo en un momento.');
+        const detail = (err && (err.message || err.error_description || err.details)) ? String(err.message || err.error_description || err.details) : '';
+        appendSystemNotice(detail ? `⚠️ No se pudo enviar la imagen: ${detail}` : '⚠️ No se pudo enviar la imagen. Inténtalo de nuevo en un momento.');
       } finally {
         isUploadingImage = false;
         btnUploadImage.textContent = prevLabel;
