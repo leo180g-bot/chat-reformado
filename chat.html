@@ -1345,7 +1345,6 @@
 
     async function sendMediaMessage(content, extraFields = {}) {
       const newMsg = {
-        sender_id: currentUser.id,
         username: currentUser.username,
         role: currentUser.role,
         content: content,
@@ -1356,7 +1355,25 @@
       if (await checkMuted()) { appendSystemNotice(muteMessage()); return; }
       const msgDiv = appendMessage(newMsg);
       playSound('outgoing');
-      const { error } = await client.from('messages').insert([newMsg]);
+
+      const dbInsert = { ...newMsg };
+      // Compatibilidad: algunas instalaciones no tienen sender_id en messages
+      if (currentUser.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(currentUser.id)) {
+        dbInsert.sender_id = currentUser.id;
+      }
+
+      let { error } = await client.from('messages').insert([dbInsert]);
+      if (error) {
+        // Reintento mínimo sin campos opcionales que pueden no existir en el esquema
+        const fallback = {
+          username: newMsg.username,
+          content: newMsg.content,
+          created_at: newMsg.created_at,
+          ...extraFields
+        };
+        const res2 = await client.from('messages').insert([fallback]);
+        error = res2.error;
+      }
       if (error) await handleSendError(error, msgDiv);
     }
 
