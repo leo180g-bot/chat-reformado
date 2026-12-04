@@ -588,7 +588,8 @@
             <div style="font-size:0.75rem; color:var(--accent-ruby); font-weight:700; text-transform:uppercase;">Herramientas de Moderación</div>
             <button type="button" class="btn-action action-admin" id="btnMuteUser">🔇 Silenciar 1 hora</button>
             <button type="button" class="btn-action action-admin" id="btnUnmuteUser" style="display:none;">🔊 Quitar silencio</button>
-            <button type="button" class="btn-action action-admin" id="btnKickUser">👢 Expulsar de la Sala (Kick)</button>
+            <button type="button" class="btn-action action-admin" id="btnKickUser">👢 Expulsar / Banear</button>
+            <button type="button" class="btn-action action-admin" id="btnUnbanUser" style="display:none;">✅ Quitar Ban</button>
             <button type="button" class="btn-action action-admin" id="btnClearUserMsgs">🗑️ Borrar Mensajes</button>
             <button type="button" class="btn-action action-admin" id="btnChangeRole" style="display:none;">👑 Cambiar Rango / Rol</button>
           </div>
@@ -869,10 +870,14 @@
 
       userRolesCache[currentUser.username.toLowerCase()] = currentUser.role;
 
+      // Bloqueo persistente (ban/kick)
+      await refreshBanStatus().catch(() => {});
+      if (await enforceBanIfNeeded()) return;
+
       updateUserUI();
       applyMediaRestrictions();
       setupPresence();
-      loadRecentMessages().finally(announceMuteIfAny);
+      loadRecentMessages().finally(async () => { await announceMuteIfAny(); await refreshBanStatus().catch(() => {}); });
       setupModerationChannel();
       subscribeToMessages();
       setupPrivateMessaging();
@@ -1161,6 +1166,71 @@
       if (muteUntilMs > Date.now()) appendSystemNotice(muteMessage());
     }
 
+    // ==========================================
+    // BAN PERSISTENTE (kick/ban real)
+    // ==========================================
+    let banUntilMs = 0; // 0 = no baneado, Infinity = permanente
+    let banChecked = false;
+
+    function banMessage() {
+      if (banUntilMs === Infinity) return '🚫 Tu cuenta está baneada de esta sala.';
+      return `🚫 Estás baneado hasta las ${formatClock(banUntilMs)}.`;
+    }
+
+    async function refreshBanStatus() {
+      if (!currentUser) return 0;
+      try {
+        const { data, error } = await client.rpc('ban_status', { p_username: currentUser.username });
+        if (!error) {
+          if (!data) {
+            banUntilMs = 0;
+          } else if (typeof data === 'object' && data.banned) {
+            banUntilMs = data.permanent ? Infinity : (data.banned_until ? new Date(data.banned_until).getTime() : Infinity);
+          } else if (typeof data === 'string') {
+            // compatibilidad si RPC devuelve timestamptz
+            banUntilMs = new Date(data).getTime();
+          } else {
+            banUntilMs = 0;
+          }
+          banChecked = true;
+          return banUntilMs;
+        }
+      } catch (e) {}
+
+      // Fallback: lectura directa de tabla (si RPC no existe aún)
+      try {
+        const { data, error } = await client.from('chat_bans').select('banned_until').eq('username', currentUser.username.trim().toLowerCase()).maybeSingle();
+        if (!error && data) {
+          banUntilMs = data.banned_until ? new Date(data.banned_until).getTime() : Infinity;
+        } else if (!error) {
+          banUntilMs = 0;
+        }
+      } catch (e) {}
+      banChecked = true;
+      return banUntilMs;
+    }
+
+    async function checkBanned() {
+      if (!currentUser) return false;
+      if (banUntilMs && banUntilMs !== Infinity && Date.now() >= banUntilMs) banUntilMs = 0;
+      if (banUntilMs === Infinity) return true;
+      if (banUntilMs > Date.now()) return true;
+      await refreshBanStatus();
+      if (banUntilMs === Infinity) return true;
+      return banUntilMs > Date.now();
+    }
+
+    async function enforceBanIfNeeded() {
+      const banned = await checkBanned();
+      if (!banned) return false;
+      alert(banMessage());
+      try { if (presenceChannel) await presenceChannel.untrack(); } catch (e) {}
+      localStorage.removeItem('guest_user');
+      try { await client.auth.signOut(); } catch (e) {}
+      window.location.replace('index.html');
+      return true;
+    }
+
     // Si el servidor rechaza un mensaje: se quita de la pantalla y se explica el motivo
     async function handleSendError(error, msgDiv) {
       console.error('Error al enviar mensaje:', error);
@@ -1255,6 +1325,32 @@
         const muted = data && new Date(data).getTime() > Date.now();
         btnMute.style.display = muted ? 'none' : 'block';
         btnUnmute.style.display = muted ? 'block' : 'none';
+      } catch (e) {}
+    }
+
+    async function updateBanButton(targetUser, isBot) {
+      const btnBan = document.getElementById('btnKickUser');
+      const btnUnban = document.getElementById('btnUnbanUser');
+      if (!btnBan || !btnUnban) return;
+      btnBan.style.display = 'block';
+      btnUnban.style.display = 'none';
+      const isStaff = currentUser.role === 'admin' || currentUser.role === 'moderator';
+      if (isBot || !isStaff) return;
+      try {
+        const { data, error } = await client.rpc('ban_status', { p_username: targetUser.username });
+        if (selectedTargetUser !== targetUser) return;
+        const bannedByRpc = !error && data && (data === true || data.banned === true || typeof data === 'string');
+        if (bannedByRpc) {
+          btnBan.style.display = 'none';
+          btnUnban.style.display = 'block';
+          return;
+        }
+        // fallback: tabla directa (si RPC no existe aún)
+        if (error) {
+          const { data: row } = await client.from('chat_bans').select('banned_until').eq('username', targetUser.username.trim().toLowerCase()).maybeSingle();
+          if (selectedTargetUser !== targetUser) return;
+          if (row) { btnBan.style.display = 'none'; btnUnban.style.display = 'block'; }
+        }
       } catch (e) {}
     }
 
@@ -1398,6 +1494,7 @@
         created_at: new Date().toISOString()
       };
 
+      if (await checkBanned()) { await enforceBanIfNeeded(); return; }
       if (await checkMuted()) { appendSystemNotice(muteMessage()); return; }
       const msgDiv = appendMessage(newMsg);
       playSound('outgoing');
@@ -1584,6 +1681,7 @@
 
       document.getElementById('userActionModal').classList.add('open');
       updateMuteButtons(targetUser, isBot);
+      updateBanButton(targetUser, isBot);
     }
 
     document.getElementById('btnCloseActionModal').onclick = () => document.getElementById('userActionModal').classList.remove('open');
@@ -1621,10 +1719,38 @@
     document.getElementById('btnKickUser').onclick = async () => {
       if (!selectedTargetUser) return;
       const nick = selectedTargetUser.username;
-      if (!confirm(`¿Expulsar a ${nick} de la sala?`)) return;
+      const minutesRaw = prompt(`Expulsar/banear a ${nick}.\n\nEscribe minutos (ej: 60) o deja vacío para ban permanente:`, '');
+      if (minutesRaw === null) return;
+      const minutes = minutesRaw.trim() === '' ? null : parseInt(minutesRaw.trim(), 10);
+      if (minutes !== null && (!Number.isFinite(minutes) || minutes <= 0)) {
+        alert('Minutos inválidos. Déjalo vacío para ban permanente o escribe un número mayor a 0.');
+        return;
+      }
       document.getElementById('userActionModal').classList.remove('open');
+
+      const { error } = await client.rpc('ban_user', { target_nick: nick, p_minutes: minutes, p_reason: 'moderation_kick' });
+      if (error) {
+        alert('No se pudo banear/expulsar: ' + (error.message || 'error desconocido') + '\n\nSi falta la función/tabla, ejecuta supabase_moderation.sql en Supabase.');
+        return;
+      }
+
       notifyModerationEvent('kicked', { target: nick, by: currentUser.username });
-      appendSystemNotice(`👢 ${nick} fue expulsado de la sala por moderación.`);
+      appendSystemNotice(minutes === null
+        ? `🚫 ${nick} fue baneado permanentemente y expulsado.`
+        : `🚫 ${nick} fue baneado por ${minutes} min y expulsado.`);
+    };
+
+    document.getElementById('btnUnbanUser').onclick = async () => {
+      if (!selectedTargetUser) return;
+      const nick = selectedTargetUser.username;
+      document.getElementById('userActionModal').classList.remove('open');
+      const { error } = await client.rpc('unban_user', { target_nick: nick });
+      if (error) {
+        alert('No se pudo quitar el ban: ' + (error.message || 'error desconocido'));
+        return;
+      }
+      appendSystemNotice(`✅ Se quitó el ban a ${nick}.`);
+      notifyModerationEvent('role_changed', { target: nick, role: normalizeRole(selectedTargetUser.role || 'novice') }); // refresco suave
     };
 
     document.getElementById('btnClearUserMsgs').onclick = async () => {
@@ -2269,6 +2395,7 @@
         return;
       }
 
+      if (await checkBanned()) { await enforceBanIfNeeded(); return; }
       if (!text.startsWith('!') && await checkMuted()) {
         appendSystemNotice(muteMessage());
         return;
