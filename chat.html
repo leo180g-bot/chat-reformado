@@ -589,7 +589,7 @@
             <button type="button" class="btn-action action-admin" id="btnMuteUser">🔇 Silenciar 1 hora</button>
             <button type="button" class="btn-action action-admin" id="btnUnmuteUser" style="display:none;">🔊 Quitar silencio</button>
             <button type="button" class="btn-action action-admin" id="btnKickUser">👢 Expulsar de la Sala (Kick)</button>
-            <button type="button" class="btn-action action-admin" id="btnClearUserMsgs">🗑️ Borrar Mensajes Recientes</button>
+            <button type="button" class="btn-action action-admin" id="btnClearUserMsgs">🗑️ Borrar Mensajes</button>
             <button type="button" class="btn-action action-admin" id="btnChangeRole" style="display:none;">👑 Cambiar Rango / Rol</button>
           </div>
         </div>
@@ -1187,12 +1187,58 @@
           if (isMuted && !wasMuted) appendSystemNotice('🔇 Un moderador te ha silenciado por 1 hora. ' + muteMessage());
           else if (!isMuted && wasMuted) appendSystemNotice('🔊 Un moderador te quitó el silencio. Ya puedes escribir de nuevo.');
         })
+        .on('broadcast', { event: 'kicked' }, async ({ payload }) => {
+          if (!payload || !payload.target || !currentUser) return;
+          if (String(payload.target).trim().toLowerCase() !== currentUser.username.trim().toLowerCase()) return;
+          alert('Has sido expulsado de la sala por un moderador.');
+          try { if (presenceChannel) await presenceChannel.untrack(); } catch (e) {}
+          localStorage.removeItem('guest_user');
+          try { await client.auth.signOut(); } catch (e) {}
+          window.location.replace('index.html');
+        })
+        .on('broadcast', { event: 'role_changed' }, async ({ payload }) => {
+          if (!payload || !payload.target || !currentUser) return;
+          const target = String(payload.target).trim().toLowerCase();
+          const newRole = normalizeRole(payload.role || 'novice');
+          userRolesCache[target] = newRole;
+          // Actualizar etiquetas visibles en mensajes ya renderizados
+          document.querySelectorAll('.message-item .msg-sender[data-nick]').forEach(el => {
+            if (el.dataset.nick.trim().toLowerCase() !== target) return;
+            const tag = el.closest('.msg-header')?.querySelector('.msg-role-tag');
+            if (tag) {
+              tag.className = `msg-role-tag role-${newRole}`;
+              tag.textContent = getRoleDisplayName(newRole);
+            }
+          });
+          if (target === currentUser.username.trim().toLowerCase()) {
+            currentUser.role = newRole;
+            updateUserUI();
+            applyMediaRestrictions();
+            appendSystemNotice(`👑 Tu rol fue actualizado a: ${getRoleDisplayName(newRole)}.`);
+          }
+        })
+        .on('broadcast', { event: 'messages_cleared' }, ({ payload }) => {
+          if (!payload || !payload.target) return;
+          const target = String(payload.target).trim().toLowerCase();
+          document.querySelectorAll('.message-item').forEach(el => {
+            const sender = el.querySelector('.msg-sender[data-nick]');
+            if (sender && sender.dataset.nick.trim().toLowerCase() === target) {
+              el.remove();
+            }
+          });
+        })
         .subscribe();
     }
 
     function notifyMuteChange(targetNick) {
       if (moderationChannel) {
         moderationChannel.send({ type: 'broadcast', event: 'mute_changed', payload: { target: targetNick } });
+      }
+    }
+
+    function notifyModerationEvent(event, payload) {
+      if (moderationChannel) {
+        moderationChannel.send({ type: 'broadcast', event, payload });
       }
     }
 
@@ -1572,34 +1618,63 @@
       notifyMuteChange(nick);
     };
 
-    document.getElementById('btnKickUser').onclick = () => {
+    document.getElementById('btnKickUser').onclick = async () => {
       if (!selectedTargetUser) return;
-      if (confirm(`¿Expulsar a ${selectedTargetUser.username} de la sala?`)) {
-        appendSystemNotice(`👢 El usuario ${selectedTargetUser.username} ha sido expulsado.`);
-        document.getElementById('userActionModal').classList.remove('open');
-      }
+      const nick = selectedTargetUser.username;
+      if (!confirm(`¿Expulsar a ${nick} de la sala?`)) return;
+      document.getElementById('userActionModal').classList.remove('open');
+      notifyModerationEvent('kicked', { target: nick, by: currentUser.username });
+      appendSystemNotice(`👢 ${nick} fue expulsado de la sala por moderación.`);
     };
 
-    document.getElementById('btnClearUserMsgs').onclick = () => {
+    document.getElementById('btnClearUserMsgs').onclick = async () => {
       if (!selectedTargetUser) return;
-      if (confirm(`¿Eliminar los mensajes visibles de ${selectedTargetUser.username}?`)) {
-        document.querySelectorAll('.message-item').forEach(el => {
-          const sender = el.querySelector('.msg-sender');
-          if (sender && sender.textContent.trim().toLowerCase() === selectedTargetUser.username.toLowerCase()) {
-            el.remove();
-          }
-        });
-        document.getElementById('userActionModal').classList.remove('open');
+      const nick = selectedTargetUser.username;
+      if (!confirm(`¿Eliminar los mensajes de ${nick} del chat? Esta acción los borra para todos.`)) return;
+      document.getElementById('userActionModal').classList.remove('open');
+
+      const { error } = await client.from('messages').delete().ilike('username', nick);
+      if (error) {
+        alert('No se pudieron borrar los mensajes: ' + (error.message || 'error desconocido'));
+        return;
       }
+
+      document.querySelectorAll('.message-item').forEach(el => {
+        const sender = el.querySelector('.msg-sender[data-nick]');
+        if (sender && sender.dataset.nick.trim().toLowerCase() === nick.toLowerCase()) {
+          el.remove();
+        }
+      });
+      notifyModerationEvent('messages_cleared', { target: nick, by: currentUser.username });
+      appendSystemNotice(`🗑️ Mensajes de ${nick} eliminados por moderación.`);
     };
 
-    document.getElementById('btnChangeRole').onclick = () => {
+    document.getElementById('btnChangeRole').onclick = async () => {
       if (!selectedTargetUser) return;
-      const nuevo = prompt(`Cambiar rol a (novice, member, moderator, admin):`, selectedTargetUser.role || 'novice');
-      if (nuevo) {
-        alert(`Rol de ${selectedTargetUser.username} actualizado.`);
-        document.getElementById('userActionModal').classList.remove('open');
+      const nick = selectedTargetUser.username;
+      const nuevo = prompt(`Cambiar rol de ${nick} a (novice, member, moderator, admin):`, normalizeRole(selectedTargetUser.role || 'novice'));
+      if (!nuevo) return;
+      const role = normalizeRole(nuevo.trim());
+      const allowed = ['novice', 'member', 'moderator', 'admin'];
+      if (!allowed.includes(role)) {
+        alert('Rol no válido. Usa: novice, member, moderator, admin.');
+        return;
       }
+      document.getElementById('userActionModal').classList.remove('open');
+
+      const { error } = await client
+        .from('profiles')
+        .update({ role })
+        .ilike('username', nick);
+
+      if (error) {
+        alert('No se pudo cambiar el rol: ' + (error.message || 'error desconocido'));
+        return;
+      }
+
+      userRolesCache[nick.toLowerCase()] = role;
+      notifyModerationEvent('role_changed', { target: nick, role, by: currentUser.username });
+      appendSystemNotice(`👑 Rol de ${nick} actualizado a ${getRoleDisplayName(role)}.`);
     };
 
     // Modal Editar Perfil
