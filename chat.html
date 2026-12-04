@@ -216,6 +216,27 @@
       border: 1px solid rgba(255, 255, 255, 0.12); background: #050a14;
     }
 
+    /* Separadores y agrupación */
+    .day-separator {
+      align-self: center;
+      margin: 8px 0 2px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(20, 30, 50, 0.85);
+      border: 1px solid #2a3a59;
+      color: #c8d7ec;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+    }
+    .message-item.grouped { margin-top: -4px; }
+    .message-item.grouped .msg-header { display: none; }
+    .message-item.grouped.self { border-top-right-radius: 10px; }
+    .message-item.grouped.other, .message-item.grouped.bot { border-top-left-radius: 10px; }
+    .message-item .msg-time-hover { display: none; color: #9fb0ca; font-size: 0.68rem; margin-top: 4px; text-align: right; }
+    .message-item.grouped:hover .msg-time-hover { display: block; }
+
     /* Barra de Entrada */
     .chat-input-wrap { position: relative; flex-shrink: 0; padding: 0 12px 12px; background: linear-gradient(180deg, rgba(10,16,32,0), rgba(10,16,32,0.35)); }
     .chat-input-bar {
@@ -1408,6 +1429,7 @@
       div.textContent = text;
       messagesContainer.appendChild(div);
       messagesContainer.scrollTop = messagesContainer.scrollHeight;
+      if (lastRenderedMeta) { lastRenderedMeta.sender = null; lastRenderedMeta.kind = 'system'; lastRenderedMeta.ts = Date.now(); }
     }
 
     function renderOnlineUsers(state) {
@@ -1998,6 +2020,7 @@
       };
       messagesContainer.appendChild(div);
       messagesContainer.scrollTop = messagesContainer.scrollHeight;
+      lastRenderedMeta = { dayKey: getDayKey(new Date()), sender: 'bereanobot', kind: 'bot', ts: Date.now() };
       playSound('incoming');
     }
 
@@ -2013,14 +2036,55 @@
     // MENSAJES PÚBLICOS
     // ==========================================
     const messagesContainer = document.getElementById('messagesContainer');
+    let lastRenderedMeta = null;
+
+    function getDayKey(date) {
+      const d = new Date(date);
+      return `${d.getFullYear()}-${d.getMonth()+1}-${d.getDate()}`;
+    }
+
+    function getDayLabel(date) {
+      const d = new Date(date);
+      const now = new Date();
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const target = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      const diffDays = Math.round((today - target) / 86400000);
+      if (diffDays === 0) return 'Hoy';
+      if (diffDays === 1) return 'Ayer';
+      return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: d.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
+    }
+
+    function maybeInsertDaySeparator(date) {
+      const key = getDayKey(date);
+      if (lastRenderedMeta && lastRenderedMeta.dayKey === key) return;
+      const sep = document.createElement('div');
+      sep.className = 'day-separator';
+      sep.textContent = getDayLabel(date);
+      messagesContainer.appendChild(sep);
+      if (!lastRenderedMeta) {
+        lastRenderedMeta = { dayKey: key, sender: null, kind: null, ts: 0 };
+      } else {
+        lastRenderedMeta.dayKey = key;
+        lastRenderedMeta.sender = null;
+        lastRenderedMeta.kind = null;
+        lastRenderedMeta.ts = 0;
+      }
+    }
 
     function appendMessage(msg) {
       const senderNick = (msg.username || 'Anónimo').trim();
       const isSelf = senderNick.toLowerCase() === currentUser.username.toLowerCase();
-      const div = document.createElement('div');
-      div.className = `message-item ${isSelf ? 'self' : 'other'}`;
+      const msgDate = new Date(msg.created_at || Date.now());
+      maybeInsertDaySeparator(msgDate);
 
-      const timeStr = new Date(msg.created_at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const kind = isSelf ? 'self' : 'other';
+      const ts = msgDate.getTime();
+      const canGroup = lastRenderedMeta && lastRenderedMeta.sender === senderNick.toLowerCase() && lastRenderedMeta.kind === kind && lastRenderedMeta.dayKey === getDayKey(msgDate) && (ts - lastRenderedMeta.ts) < 5 * 60 * 1000;
+
+      const div = document.createElement('div');
+      div.className = `message-item ${kind}${canGroup ? ' grouped' : ''}`;
+
+      const timeStr = msgDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
       let effectiveRole = isSelf
         ? currentUser.role
@@ -2052,6 +2116,7 @@
           <span class="msg-time">${timeStr}</span>
         </div>
         <div class="msg-body" ${parsed.styleAttr || ''}>${bodyHtml}</div>
+        <div class="msg-time-hover">${timeStr}</div>
       `;
 
       div.querySelector('.msg-sender').onclick = () => {
@@ -2064,6 +2129,7 @@
 
       messagesContainer.appendChild(div);
       messagesContainer.scrollTop = messagesContainer.scrollHeight;
+      lastRenderedMeta = { dayKey: getDayKey(msgDate), sender: senderNick.toLowerCase(), kind, ts };
 
       if (!isSelf) playSound('incoming');
       return div;
@@ -2078,6 +2144,7 @@
 
       if (messages) {
         messagesContainer.innerHTML = '';
+        lastRenderedMeta = null;
         messages.forEach(m => appendMessage(m));
       }
     }
