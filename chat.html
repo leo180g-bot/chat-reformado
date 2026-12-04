@@ -806,8 +806,37 @@
     // Inicialización de Sesión
     async function initSession() {
       const guestRaw = localStorage.getItem('guest_user');
+      const { data: { session } } = await client.auth.getSession();
 
-      if (guestRaw) {
+      if (session) {
+        // Sesión autenticada: tiene prioridad sobre cualquier invitado guardado
+        if (guestRaw) localStorage.removeItem('guest_user');
+
+        const authUserId = session.user.id;
+        const authUserNick = session.user.user_metadata?.username || '';
+        let profile = null;
+
+        try {
+          const { data: pById } = await client.from('profiles').select('*').eq('id', authUserId).maybeSingle();
+          if (pById) profile = pById;
+        } catch (e) {}
+
+        if (!profile && authUserNick) {
+          try {
+            const { data: pByNick } = await client.from('profiles').select('*').ilike('username', authUserNick).maybeSingle();
+            if (pByNick) profile = pByNick;
+          } catch (e) {}
+        }
+
+        const rawRole = (profile && (profile.role || profile.rol)) ? (profile.role || profile.rol) : (session.user.user_metadata?.role || 'novice');
+        currentUser = {
+          id: authUserId,
+          username: (profile && profile.username) ? profile.username : (authUserNick || 'Hermano'),
+          role: normalizeRole(rawRole),
+          doctrine: (profile && (profile.doctrine_affinity || profile.doctrina)) || 'Reformada',
+          bio: (profile && profile.bio) || ''
+        };
+      } else if (guestRaw) {
         try {
           const guest = JSON.parse(guestRaw);
           let isReg = false;
@@ -834,36 +863,8 @@
           return;
         }
       } else {
-        const { data: { session }, error: sessionErr } = await client.auth.getSession();
-        if (sessionErr || !session) {
-          window.location.replace('index.html');
-          return;
-        }
-
-        const authUserId = session.user.id;
-        const authUserNick = session.user.user_metadata?.username || '';
-        let profile = null;
-
-        try {
-          const { data: pById } = await client.from('profiles').select('*').eq('id', authUserId).maybeSingle();
-          if (pById) profile = pById;
-        } catch (e) {}
-
-        if (!profile && authUserNick) {
-          try {
-            const { data: pByNick } = await client.from('profiles').select('*').ilike('username', authUserNick).maybeSingle();
-            if (pByNick) profile = pByNick;
-          } catch (e) {}
-        }
-
-        const rawRole = (profile && (profile.role || profile.rol)) ? (profile.role || profile.rol) : (session.user.user_metadata?.role || 'novice');
-        currentUser = {
-          id: authUserId,
-          username: (profile && profile.username) ? profile.username : (authUserNick || 'Hermano'),
-          role: normalizeRole(rawRole),
-          doctrine: (profile && (profile.doctrine_affinity || profile.doctrina)) || 'Reformada',
-          bio: (profile && profile.bio) || ''
-        };
+        window.location.replace('index.html');
+        return;
       }
 
       userRolesCache[currentUser.username.toLowerCase()] = currentUser.role;
