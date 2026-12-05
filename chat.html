@@ -445,6 +445,7 @@
       <a href="https://legadobautistaconfesional.com/" target="_blank" rel="noopener noreferrer" class="btn-header desktop-only" title="Legado Bautista Confesional - Literatura Reformada">📚 Legado Bautista</a>
       <a href="https://leo180g-bot.github.io/Biblia-APP/" target="_blank" rel="noopener noreferrer" class="btn-header desktop-only" title="Abrir Lector Bíblico">📖 Biblia</a>
       <button type="button" class="btn-header desktop-only btn-share-site-trigger" title="Compartir este sitio">🔗 Compartir</button>
+      <button type="button" class="btn-header desktop-only" id="btnClearAllMsgsDesktop" style="display:none;" title="Borrar todos los mensajes">🧹 Borrar Chat</button>
       <button type="button" class="btn-header desktop-only" id="btnEditProfileDesktop">👤 Mi Perfil</button>
       <button type="button" class="btn-header btn-logout desktop-only" id="btnLogoutDesktop" title="Cerrar Sesión">🚪 Salir</button>
 
@@ -452,6 +453,7 @@
         <button type="button" class="btn-header" id="btnToggleMenu" title="Más opciones">☰ Menú</button>
         <div class="dropdown-menu" id="dropdownMenu">
           <button type="button" class="dropdown-item" id="btnEditProfileMobile">👤 Mi Perfil</button>
+          <button type="button" class="dropdown-item danger" id="btnClearAllMsgsMobile" style="display:none;">🧹 Borrar todos los mensajes</button>
           <a href="https://legadobautistaconfesional.com/" target="_blank" rel="noopener noreferrer" class="dropdown-item">📚 Legado Bautista Confesional</a>
           <a href="https://leo180g-bot.github.io/Biblia-APP/" target="_blank" rel="noopener noreferrer" class="dropdown-item">📖 Lector Bíblico</a>
           <button type="button" class="dropdown-item btn-share-site-trigger">🔗 Compartir Sitio</button>
@@ -899,12 +901,19 @@
     function updateUserUI() {
       const pillEl = document.getElementById('userPill');
       const roleDisplay = getRoleDisplayName(currentUser.role);
+      const safeRole = normalizeRole(currentUser.role);
       pillEl.innerHTML = `
         <span class="online-status-dot"></span>
         <strong id="userPillName">${escapeHTML(currentUser.username)}</strong>
-        <span class="msg-role-tag role-${currentUser.role}" style="margin-left:4px; font-size:0.62rem;">${roleDisplay}</span>
+        <span class="msg-role-tag role-${safeRole}" style="margin-left:4px; font-size:0.62rem;">${escapeHTML(roleDisplay)}</span>
       `;
       pillEl.title = `${currentUser.username} (${roleDisplay}) - Ver / editar mi perfil`;
+
+      const isStaff = safeRole === 'admin' || safeRole === 'moderator';
+      const btnClearDesktop = document.getElementById('btnClearAllMsgsDesktop');
+      const btnClearMobile = document.getElementById('btnClearAllMsgsMobile');
+      if (btnClearDesktop) btnClearDesktop.style.display = isStaff ? 'inline-flex' : 'none';
+      if (btnClearMobile) btnClearMobile.style.display = isStaff ? 'flex' : 'none';
     }
 
     // ==========================================
@@ -1317,6 +1326,10 @@
           if (!payload || !payload.id) return;
           const el = messagesContainer.querySelector(`[data-msg-id="${CSS.escape(String(payload.id))}"]`);
           if (el) el.remove();
+        })
+        .on('broadcast', { event: 'chat_cleared' }, () => {
+          messagesContainer.innerHTML = '';
+          lastRenderedMeta = null;
         })
         .subscribe();
     }
@@ -2528,6 +2541,31 @@
         window.location.replace('index.html');
       }
     }
+    async function clearAllMessages() {
+      const isStaff = currentUser && (currentUser.role === 'admin' || currentUser.role === 'moderator');
+      if (!isStaff) { alert('Solo admins o moderadores pueden hacer esto.'); return; }
+      if (!confirm('¿Borrar TODOS los mensajes del chat para todos?')) return;
+      if (!confirm('Confirmación final: esta acción eliminará todo el historial del chat. ¿Continuar?')) return;
+
+      const { error } = await client.from('messages').delete().not('id', 'is', null);
+      if (error) {
+        alert('No se pudieron borrar los mensajes: ' + (error.message || 'error desconocido'));
+        return;
+      }
+
+      messagesContainer.innerHTML = '';
+      lastRenderedMeta = null;
+      appendSystemNotice('🧹 El historial del chat fue borrado por moderación.');
+      notifyModerationEvent('chat_cleared', { by: currentUser.username });
+      notifyModerationEvent('mod_notice', { text: '🧹 El historial del chat fue borrado por moderación.' });
+    }
+
+    document.getElementById('btnClearAllMsgsDesktop').onclick = clearAllMessages;
+    document.getElementById('btnClearAllMsgsMobile').onclick = () => {
+      document.getElementById('dropdownMenu')?.classList.remove('show');
+      clearAllMessages();
+    };
+
     document.getElementById('btnLogoutDesktop').onclick = logout;
     document.getElementById('btnLogoutMobile').onclick = logout;
 
