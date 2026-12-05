@@ -1297,6 +1297,10 @@
             }
           });
         })
+        .on('broadcast', { event: 'mod_notice' }, ({ payload }) => {
+          if (!payload || !payload.text) return;
+          appendSystemNotice(String(payload.text));
+        })
         .subscribe();
     }
 
@@ -1735,9 +1739,11 @@
       }
 
       notifyModerationEvent('kicked', { target: nick, by: currentUser.username });
-      appendSystemNotice(minutes === null
+      const notice = minutes === null
         ? `🚫 ${nick} fue baneado permanentemente y expulsado.`
-        : `🚫 ${nick} fue baneado por ${minutes} min y expulsado.`);
+        : `🚫 ${nick} fue baneado por ${minutes} min y expulsado.`;
+      appendSystemNotice(notice);
+      notifyModerationEvent('mod_notice', { text: notice });
     };
 
     document.getElementById('btnUnbanUser').onclick = async () => {
@@ -1749,8 +1755,9 @@
         alert('No se pudo quitar el ban: ' + (error.message || 'error desconocido'));
         return;
       }
-      appendSystemNotice(`✅ Se quitó el ban a ${nick}.`);
-      notifyModerationEvent('role_changed', { target: nick, role: normalizeRole(selectedTargetUser.role || 'novice') }); // refresco suave
+      const notice = `✅ Se quitó el ban a ${nick}.`;
+      appendSystemNotice(notice);
+      notifyModerationEvent('mod_notice', { text: notice });
     };
 
     document.getElementById('btnClearUserMsgs').onclick = async () => {
