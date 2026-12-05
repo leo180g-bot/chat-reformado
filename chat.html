@@ -1935,18 +1935,14 @@
       if (currentUser.role === 'guest') {
         localStorage.setItem('guest_user', JSON.stringify({ username: newNick, doctrine_affinity: newDoctrine, bio: newBio, nationality: newNationality, age: newAge }));
       } else {
-        const { error } = await client.from('profiles').update({ username: newNick, doctrine_affinity: newDoctrine, bio: newBio, nationality: newNationality, age: newAge }).eq('id', currentUser.id);
+        const fullPayload = { username: newNick, doctrine_affinity: newDoctrine, bio: newBio, nationality: newNationality, age: newAge };
+        let { error } = await client.from('profiles').update(fullPayload).eq('id', currentUser.id);
         if (error) {
-          // Fallback si las columnas nationality/age aún no existen en DB
-          const msg = String(error.message || '');
-          if (msg.includes('nationality') || msg.includes('age')) {
-            const { error: err2 } = await client.from('profiles').update({ username: newNick, doctrine_affinity: newDoctrine, bio: newBio }).eq('id', currentUser.id);
-            if (err2) { alert('No se pudo guardar el perfil: ' + err2.message); return; }
-            alert('Perfil guardado, pero faltan columnas en Supabase (nationality/age). Ejecuta el SQL indicado.');
-          } else {
-            alert('No se pudo guardar el perfil: ' + error.message);
-            return;
-          }
+          // Fallback por columnas faltantes en el esquema
+          const minimal = { username: newNick, doctrine_affinity: newDoctrine };
+          const { error: err2 } = await client.from('profiles').update(minimal).eq('id', currentUser.id);
+          if (err2) { alert('No se pudo guardar el perfil: ' + err2.message); return; }
+          alert('Se guardó nick/doctrina, pero faltan columnas en Supabase para bio/nacionalidad/edad. Ejecuta el SQL indicado.');
         }
       }
 
