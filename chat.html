@@ -714,7 +714,7 @@
     const EMOJI_LIST = [
       "✝️", "📖", "🙏", "🕊️", "🕯️", "⛪", "👑", "🛡️", "📜", "🙌", "👏", "🤝", "👍", "🫂",
       "🍞", "🍷", "🐑", "🎺", "⚓", "☀️", "❤️", "😀", "😊", "😇", "😌", "🤔", "🧐", "😢",
-      "🔥", "✨", "🌟", "🌿", "🌈", "✊", "💡"
+      "🔥", "✨", "🌟", "🌿", "✊", "💡"
     ];
 
     // Audio con respaldo sintético Web Audio API
@@ -1036,7 +1036,7 @@
     async function searchGiphyGifs(query) {
       gifResultsGrid.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:20px; color:var(--text-muted); font-size:0.8rem;">Buscando en Giphy...</div>`;
       try {
-        const url = `https://api.giphy.com/v1/gifs/search?api_key=${GIPHY_API_KEY}&q=${encodeURIComponent(query)}&limit=16&rating=g`;
+        const url = `https://api.giphy.com/v1/gifs/search?api_key=${GIPHY_API_KEY}&q=${encodeURIComponent(query)}&limit=50&rating=g`;
         const res = await fetch(url);
         const data = await res.json();
 
