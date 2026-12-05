@@ -236,6 +236,18 @@
     .message-item.grouped.other, .message-item.grouped.bot { border-top-left-radius: 10px; }
     .message-item .msg-time-hover { display: none; color: #9fb0ca; font-size: 0.68rem; margin-top: 4px; text-align: right; }
     .message-item.grouped:hover .msg-time-hover { display: block; }
+    .btn-delete-msg {
+      margin-left: 6px;
+      background: transparent;
+      border: 1px solid rgba(239,68,68,0.25);
+      color: #fca5a5;
+      border-radius: 8px;
+      font-size: 0.68rem;
+      padding: 2px 6px;
+      cursor: pointer;
+      line-height: 1.2;
+    }
+    .btn-delete-msg:hover { background: rgba(239,68,68,0.18); color: #fff; border-color: rgba(239,68,68,0.5); }
 
     /* Barra de Entrada */
     .chat-input-wrap { position: relative; flex-shrink: 0; padding: 0 12px 12px; background: linear-gradient(180deg, rgba(10,16,32,0), rgba(10,16,32,0.35)); }
@@ -1301,6 +1313,11 @@
           if (!payload || !payload.text) return;
           appendSystemNotice(String(payload.text));
         })
+        .on('broadcast', { event: 'message_deleted' }, ({ payload }) => {
+          if (!payload || !payload.id) return;
+          const el = messagesContainer.querySelector(`[data-msg-id="${CSS.escape(String(payload.id))}"]`);
+          if (el) el.remove();
+        })
         .subscribe();
     }
 
@@ -1509,7 +1526,8 @@
         dbInsert.sender_id = currentUser.id;
       }
 
-      let { error } = await client.from('messages').insert([dbInsert]);
+      let insertedId = null;
+      let { data: inserted, error } = await client.from('messages').insert([dbInsert]).select('id').maybeSingle();
       if (error) {
         // Reintento mínimo sin campos opcionales que pueden no existir en el esquema
         const fallback = {
@@ -1518,8 +1536,33 @@
           created_at: newMsg.created_at,
           ...extraFields
         };
-        const res2 = await client.from('messages').insert([fallback]);
+        const res2 = await client.from('messages').insert([fallback]).select('id').maybeSingle();
         error = res2.error;
+        inserted = res2.data;
+      }
+      if (!error && inserted && inserted.id) {
+        insertedId = inserted.id;
+        msgDiv.dataset.msgId = String(insertedId);
+        // si es admin/mod, agregar botón de borrar al mensaje recién enviado
+        if (currentUser && (currentUser.role === 'admin' || currentUser.role === 'moderator') && !msgDiv.querySelector('.btn-delete-msg')) {
+          const header = msgDiv.querySelector('.msg-header');
+          if (header) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn-delete-msg';
+            btn.title = 'Eliminar mensaje';
+            btn.textContent = '🗑️';
+            btn.onclick = async (e) => {
+              e.stopPropagation();
+              if (!confirm('¿Eliminar este mensaje?')) return;
+              const { error: delErr } = await client.from('messages').delete().eq('id', insertedId);
+              if (delErr) { alert('No se pudo eliminar el mensaje: ' + (delErr.message || 'error desconocido')); return; }
+              msgDiv.remove();
+              notifyModerationEvent('message_deleted', { id: insertedId });
+            };
+            header.appendChild(btn);
+          }
+        }
       }
       if (error) await handleSendError(error, msgDiv);
     }
@@ -2314,6 +2357,7 @@
 
       const div = document.createElement('div');
       div.className = `message-item ${kind}${canGroup ? ' grouped' : ''}`;
+      if (msg.id) div.dataset.msgId = String(msg.id);
 
       const timeStr = msgDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -2339,12 +2383,14 @@
 
       const safeRole = normalizeRole(effectiveRole);
       const roleClass = ['admin','moderator','member','novice','guest','bot'].includes(safeRole) ? safeRole : 'novice';
+      const canDelete = !!(currentUser && (currentUser.role === 'admin' || currentUser.role === 'moderator') && msg.id);
       div.innerHTML = `
         <div class="msg-header">
           <span class="msg-avatar">${escapeHTML(getInitial(senderNick))}</span>
           <span class="msg-sender" data-nick="${escapeHTML(senderNick)}">${escapeHTML(senderNick)}</span>
           <span class="msg-role-tag role-${roleClass}">${escapeHTML(getRoleDisplayName(roleClass))}</span>
           <span class="msg-time">${timeStr}</span>
+          ${canDelete ? `<button type="button" class="btn-delete-msg" title="Eliminar mensaje">🗑️</button>` : ''}
         </div>
         <div class="msg-body" ${parsed.styleAttr || ''}>${bodyHtml}</div>
         <div class="msg-time-hover">${timeStr}</div>
@@ -2357,6 +2403,21 @@
           doctrine: msg.doctrine || 'Reformada'
         });
       };
+
+      const delBtn = div.querySelector('.btn-delete-msg');
+      if (delBtn) {
+        delBtn.onclick = async (e) => {
+          e.stopPropagation();
+          if (!confirm('¿Eliminar este mensaje?')) return;
+          const { error } = await client.from('messages').delete().eq('id', msg.id);
+          if (error) {
+            alert('No se pudo eliminar el mensaje: ' + (error.message || 'error desconocido'));
+            return;
+          }
+          div.remove();
+          notifyModerationEvent('message_deleted', { id: msg.id });
+        };
+      }
 
       messagesContainer.appendChild(div);
       messagesContainer.scrollTop = messagesContainer.scrollHeight;
