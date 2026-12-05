@@ -592,6 +592,7 @@
             <span class="msg-role-tag" id="targetRole">Miembro</span>
             <span class="user-pill" id="targetDoctrine" style="font-size:0.7rem;">Reformado</span>
           </div>
+          <div id="targetMeta" style="margin-top:8px; font-size:0.78rem; color:var(--text-muted);"></div>
         </div>
 
         <div class="action-btn-group">
@@ -643,6 +644,16 @@
             <div>
               <label style="font-size:0.8rem; color:var(--text-muted); font-weight:600;">Versículo o Cita Lema:</label>
               <input type="text" id="profileInputBio" placeholder="Ej. Romanos 8:28" style="width:100%; padding:9px 12px; border-radius:6px; border:1px solid var(--border-color); background:var(--bg-subpanel); color:var(--text-main); margin-top:4px;" maxlength="100">
+            </div>
+
+            <div>
+              <label style="font-size:0.8rem; color:var(--text-muted); font-weight:600;">Nacionalidad:</label>
+              <input type="text" id="profileInputNationality" placeholder="Ej. Honduras" style="width:100%; padding:9px 12px; border-radius:6px; border:1px solid var(--border-color); background:var(--bg-subpanel); color:var(--text-main); margin-top:4px;" maxlength="40">
+            </div>
+
+            <div>
+              <label style="font-size:0.8rem; color:var(--text-muted); font-weight:600;">Edad:</label>
+              <input type="number" id="profileInputAge" placeholder="Ej. 25" min="10" max="99" style="width:100%; padding:9px 12px; border-radius:6px; border:1px solid var(--border-color); background:var(--bg-subpanel); color:var(--text-main); margin-top:4px;">
             </div>
 
             <button type="submit" class="btn-send" style="width:100%; margin-top:6px;">Guardar Cambios</button>
@@ -849,7 +860,9 @@
           username: (profile && profile.username) ? profile.username : (authUserNick || 'Hermano'),
           role: normalizeRole(rawRole),
           doctrine: (profile && (profile.doctrine_affinity || profile.doctrina)) || 'Reformada',
-          bio: (profile && profile.bio) || ''
+          bio: (profile && profile.bio) || '',
+          nationality: (profile && (profile.nationality || profile.nacionalidad)) || '',
+          age: (profile && (profile.age ?? profile.edad ?? null))
         };
       } else if (guestRaw) {
         try {
@@ -870,7 +883,9 @@
             username: guest.username,
             role: 'guest',
             doctrine: guest.doctrine_affinity || 'Reformada',
-            bio: guest.bio || ''
+            bio: guest.bio || '',
+            nationality: guest.nationality || '',
+            age: guest.age || null
           };
         } catch (e) {
           localStorage.removeItem('guest_user');
@@ -1643,6 +1658,8 @@
               username: currentUser.username,
               role: currentUser.role,
               doctrine: currentUser.doctrine,
+              nationality: currentUser.nationality || '',
+              age: currentUser.age || null,
               online_at: new Date().toISOString()
             });
           }
@@ -1711,6 +1728,10 @@
       document.getElementById('targetRole').textContent = roleClass === 'bot' ? 'Bot Asistente' : getRoleDisplayName(roleClass);
       document.getElementById('targetRole').className = `msg-role-tag role-${roleClass}`;
       document.getElementById('targetDoctrine').textContent = targetUser.doctrine || 'Reformada';
+      const meta = [];
+      if (targetUser.nationality) meta.push(`🌍 ${escapeHTML(targetUser.nationality)}`);
+      if (targetUser.age) meta.push(`🎂 ${escapeHTML(String(targetUser.age))} años`);
+      document.getElementById('targetMeta').innerHTML = meta.length ? meta.join(' · ') : '';
 
       const isBot = targetUser.isBot || targetUser.role === 'bot' || targetUser.username.toLowerCase().includes('bereanobot');
       const isMe = !isBot && (targetUser.username.toLowerCase() === currentUser.username.toLowerCase());
@@ -1871,6 +1892,8 @@
       document.getElementById('profileInputNick').value = currentUser.username;
       document.getElementById('profileInputDoctrine').value = currentUser.doctrine || 'Reformada';
       document.getElementById('profileInputBio').value = currentUser.bio || '';
+      document.getElementById('profileInputNationality').value = currentUser.nationality || '';
+      document.getElementById('profileInputAge').value = currentUser.age || '';
       document.getElementById('editProfileModal').classList.add('open');
       document.getElementById('dropdownMenu').classList.remove('show');
     }
@@ -1885,8 +1908,15 @@
       const newNick = document.getElementById('profileInputNick').value.trim();
       const newDoctrine = document.getElementById('profileInputDoctrine').value;
       const newBio = document.getElementById('profileInputBio').value.trim();
+      const newNationality = document.getElementById('profileInputNationality').value.trim();
+      const newAgeRaw = document.getElementById('profileInputAge').value.trim();
+      const newAge = newAgeRaw ? parseInt(newAgeRaw, 10) : null;
 
       if (!newNick) return;
+      if (newAge !== null && (!Number.isFinite(newAge) || newAge < 10 || newAge > 99)) {
+        alert('Edad inválida (10-99).');
+        return;
+      }
 
       if (newNick.toLowerCase() !== currentUser.username.toLowerCase()) {
         const { data: isTaken } = await client.rpc('is_nick_registered', { target_nick: newNick });
@@ -1899,11 +1929,25 @@
       currentUser.username = newNick;
       currentUser.doctrine = newDoctrine;
       currentUser.bio = newBio;
+      currentUser.nationality = newNationality;
+      currentUser.age = newAge;
 
       if (currentUser.role === 'guest') {
-        localStorage.setItem('guest_user', JSON.stringify({ username: newNick, doctrine_affinity: newDoctrine, bio: newBio }));
+        localStorage.setItem('guest_user', JSON.stringify({ username: newNick, doctrine_affinity: newDoctrine, bio: newBio, nationality: newNationality, age: newAge }));
       } else {
-        await client.from('profiles').update({ username: newNick, doctrine_affinity: newDoctrine, bio: newBio }).eq('id', currentUser.id);
+        const { error } = await client.from('profiles').update({ username: newNick, doctrine_affinity: newDoctrine, bio: newBio, nationality: newNationality, age: newAge }).eq('id', currentUser.id);
+        if (error) {
+          // Fallback si las columnas nationality/age aún no existen en DB
+          const msg = String(error.message || '');
+          if (msg.includes('nationality') || msg.includes('age')) {
+            const { error: err2 } = await client.from('profiles').update({ username: newNick, doctrine_affinity: newDoctrine, bio: newBio }).eq('id', currentUser.id);
+            if (err2) { alert('No se pudo guardar el perfil: ' + err2.message); return; }
+            alert('Perfil guardado, pero faltan columnas en Supabase (nationality/age). Ejecuta el SQL indicado.');
+          } else {
+            alert('No se pudo guardar el perfil: ' + error.message);
+            return;
+          }
+        }
       }
 
       updateUserUI();
@@ -1914,7 +1958,9 @@
           user_id: currentUser.id,
           username: currentUser.username,
           role: currentUser.role,
-          doctrine: currentUser.doctrine
+          doctrine: currentUser.doctrine,
+          nationality: currentUser.nationality || '',
+          age: currentUser.age || null
         });
       }
       alert("Perfil actualizado correctamente.");
