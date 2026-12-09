@@ -559,6 +559,7 @@
           <button type="button" class="btn-tool-action" id="btnToggleEmojis" title="Emojis">😀</button>
           <button type="button" class="btn-tool-action btn-gif-label" id="btnToggleGifs" title="Enviar GIF">GIF</button>
           <button type="button" class="btn-tool-action" id="btnUploadImage" title="Enviar imagen">🖼️</button>
+          <button type="button" class="btn-tool-action" id="btnOpenBiblePicker" title="Insertar texto bíblico">📖</button>
           <button type="button" class="btn-tool-action" id="btnToggleFonts" title="Fuente y Color">🎨</button>
           <input type="file" id="imageFileInput" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
         </div>
@@ -711,6 +712,45 @@
 
   
 
+
+  <!-- Modal Insertar Versículo Bíblico -->
+  <div class="modal-overlay" id="biblePickerModal">
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-header">
+        <h3 class="modal-title">📖 Insertar texto bíblico</h3>
+        <button type="button" class="btn-close-modal" id="btnCloseBiblePicker">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+          <div>
+            <label style="font-size:0.78rem;color:var(--text-muted);font-weight:700;">Traducción</label>
+            <select id="bpVersion" style="width:100%;margin-top:4px;padding:9px 10px;border-radius:8px;border:1px solid #314463;background:#0f182a;color:var(--text-main);">
+              <option value="RVR1960">RVR1960</option>
+              <option value="RVSBT18">RVSBT18</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:0.78rem;color:var(--text-muted);font-weight:700;">Libro</label>
+            <select id="bpBook" style="width:100%;margin-top:4px;padding:9px 10px;border-radius:8px;border:1px solid #314463;background:#0f182a;color:var(--text-main);"></select>
+          </div>
+          <div>
+            <label style="font-size:0.78rem;color:var(--text-muted);font-weight:700;">Capítulo</label>
+            <select id="bpChapter" style="width:100%;margin-top:4px;padding:9px 10px;border-radius:8px;border:1px solid #314463;background:#0f182a;color:var(--text-main);"></select>
+          </div>
+          <div>
+            <label style="font-size:0.78rem;color:var(--text-muted);font-weight:700;">Versículo</label>
+            <select id="bpVerse" style="width:100%;margin-top:4px;padding:9px 10px;border-radius:8px;border:1px solid #314463;background:#0f182a;color:var(--text-main);"></select>
+          </div>
+        </div>
+        <div id="bpPreview" style="padding:12px;background:#0f182a;border:1px dashed #3a4f73;border-radius:10px;min-height:72px;color:#f3f7ff;line-height:1.55;font-size:0.9rem;">Selecciona un pasaje para ver la vista previa.</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap;">
+          <button type="button" class="btn-header" id="bpInsertRef">Insertar cita</button>
+          <button type="button" class="btn-send" id="bpInsertText">Insertar texto + cita</button>
+        </div>
+        <div style="margin-top:8px;font-size:0.72rem;color:var(--text-muted);">Fuente: Biblia-APP (JSON RVR1960/RVSBT18).</div>
+      </div>
+    </div>
+  </div>
 
   <!-- Toast de Notificación Compartir -->
   <div id="shareToast" class="share-toast" role="status" aria-live="polite">
@@ -2905,6 +2945,154 @@ ${HASHTAGS}`;
         if (dropMenu) dropMenu.classList.remove('show');
         handleShareSite();
       });
+    });
+
+    // ==========================================
+    // INSERTAR TEXTO BÍBLICO (Biblia-APP JSON)
+    // ==========================================
+    const BIBLE_JSON_SOURCES = {
+      RVR1960: 'https://raw.githubusercontent.com/leo180g-bot/Biblia-APP/main/RVR1960.json',
+      RVSBT18: 'https://raw.githubusercontent.com/leo180g-bot/Biblia-APP/main/RVSBT18.json'
+    };
+    const bibleJsonCache = {};
+    let bpCurrent = { version: 'RVR1960', bookIndex: 0, chapterIndex: 0, verseIndex: 0 };
+
+    async function loadBibleJson(version) {
+      if (bibleJsonCache[version]) return bibleJsonCache[version];
+      const url = BIBLE_JSON_SOURCES[version];
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('No se pudo cargar la Biblia (' + version + ')');
+      const data = await res.json();
+      bibleJsonCache[version] = data;
+      return data;
+    }
+
+    function bpGetBooks(data) {
+      return Array.isArray(data.books) ? data.books : [];
+    }
+    function bpGetChapters(book) {
+      return Array.isArray(book.chapters) ? book.chapters : [];
+    }
+    function bpGetVerses(chapter) {
+      const items = Array.isArray(chapter.items) ? chapter.items : [];
+      return items.filter(it => it.type === 'verse' && Array.isArray(it.verse_numbers) && it.verse_numbers.length);
+    }
+    function bpVerseText(v) {
+      return (Array.isArray(v.lines) ? v.lines.join(' ') : '').replace(/<[^>]*>/g, '').trim();
+    }
+
+    async function openBiblePicker() {
+      closeAllToolPopups();
+      document.getElementById('biblePickerModal').classList.add('open');
+      await bpLoadVersion(document.getElementById('bpVersion').value || 'RVR1960');
+    }
+
+    async function bpLoadVersion(version) {
+      const preview = document.getElementById('bpPreview');
+      preview.textContent = 'Cargando Biblia...';
+      try {
+        const data = await loadBibleJson(version);
+        bpCurrent.version = version;
+        const books = bpGetBooks(data);
+        const bookSel = document.getElementById('bpBook');
+        bookSel.innerHTML = '';
+        books.forEach((b, i) => {
+          const opt = document.createElement('option');
+          opt.value = String(i);
+          opt.textContent = b.human || b.usfm || ('Libro ' + (i+1));
+          bookSel.appendChild(opt);
+        });
+        bpCurrent.bookIndex = Math.min(bpCurrent.bookIndex, Math.max(0, books.length - 1));
+        bookSel.value = String(bpCurrent.bookIndex);
+        bpPopulateChapters();
+      } catch (e) {
+        console.error(e);
+        preview.textContent = 'No se pudo cargar la Biblia. Intenta de nuevo.';
+      }
+    }
+
+    function bpPopulateChapters() {
+      const data = bibleJsonCache[bpCurrent.version];
+      if (!data) return;
+      const book = bpGetBooks(data)[bpCurrent.bookIndex];
+      const chapters = bpGetChapters(book || {});
+      const chapSel = document.getElementById('bpChapter');
+      chapSel.innerHTML = '';
+      chapters.forEach((c, i) => {
+        const opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = c.human || ('Capítulo ' + (i+1));
+        chapSel.appendChild(opt);
+      });
+      bpCurrent.chapterIndex = Math.min(bpCurrent.chapterIndex, Math.max(0, chapters.length - 1));
+      chapSel.value = String(bpCurrent.chapterIndex);
+      bpPopulateVerses();
+    }
+
+    function bpPopulateVerses() {
+      const data = bibleJsonCache[bpCurrent.version];
+      const book = bpGetBooks(data)[bpCurrent.bookIndex] || {};
+      const chapter = bpGetChapters(book)[bpCurrent.chapterIndex] || {};
+      const verses = bpGetVerses(chapter);
+      const verseSel = document.getElementById('bpVerse');
+      verseSel.innerHTML = '';
+      verses.forEach((v, i) => {
+        const n = v.verse_numbers[0];
+        const opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = 'Versículo ' + n;
+        verseSel.appendChild(opt);
+      });
+      bpCurrent.verseIndex = Math.min(bpCurrent.verseIndex, Math.max(0, verses.length - 1));
+      if (verses.length) verseSel.value = String(bpCurrent.verseIndex);
+      bpRenderPreview();
+    }
+
+    function bpGetCurrentRef() {
+      const data = bibleJsonCache[bpCurrent.version];
+      const book = bpGetBooks(data)[bpCurrent.bookIndex] || {};
+      const chapter = bpGetChapters(book)[bpCurrent.chapterIndex] || {};
+      const verses = bpGetVerses(chapter);
+      const v = verses[bpCurrent.verseIndex];
+      if (!v) return null;
+      const bookName = book.human || book.usfm || 'Libro';
+      const chapNum = (chapter.human || '').match(/(\d+)/)?.[1] || (bpCurrent.chapterIndex + 1);
+      const verseNum = v.verse_numbers[0];
+      const text = bpVerseText(v);
+      const versionTag = bpCurrent.version;
+      return { bookName, chapNum, verseNum, text, versionTag };
+    }
+
+    function bpRenderPreview() {
+      const ref = bpGetCurrentRef();
+      const preview = document.getElementById('bpPreview');
+      if (!ref) { preview.textContent = 'No hay versículo disponible.'; return; }
+      preview.innerHTML = `<strong>${escapeHTML(ref.bookName)} ${escapeHTML(String(ref.chapNum))}:${escapeHTML(String(ref.verseNum))} (${escapeHTML(ref.versionTag)})</strong><br><span style="color:#f6d36a;">"${escapeHTML(ref.text)}"</span>`;
+    }
+
+    function bpInsert(mode) {
+      const ref = bpGetCurrentRef();
+      if (!ref) return;
+      const citation = mode === 'ref'
+        ? `${ref.bookName} ${ref.chapNum}:${ref.verseNum} (${ref.versionTag})`
+        : `«${ref.text}» (${ref.bookName} ${ref.chapNum}:${ref.verseNum} - ${ref.versionTag})`;
+      const input = document.getElementById('msgInput');
+      const sep = input.value && !input.value.endsWith(' ') ? ' ' : '';
+      input.value = (input.value || '') + sep + citation;
+      input.focus();
+      document.getElementById('biblePickerModal').classList.remove('open');
+    }
+
+    document.getElementById('btnOpenBiblePicker').onclick = openBiblePicker;
+    document.getElementById('btnCloseBiblePicker').onclick = () => document.getElementById('biblePickerModal').classList.remove('open');
+    document.getElementById('bpVersion').onchange = (e) => { bpCurrent.bookIndex = 0; bpCurrent.chapterIndex = 0; bpCurrent.verseIndex = 0; bpLoadVersion(e.target.value); };
+    document.getElementById('bpBook').onchange = (e) => { bpCurrent.bookIndex = parseInt(e.target.value, 10) || 0; bpCurrent.chapterIndex = 0; bpCurrent.verseIndex = 0; bpPopulateChapters(); };
+    document.getElementById('bpChapter').onchange = (e) => { bpCurrent.chapterIndex = parseInt(e.target.value, 10) || 0; bpCurrent.verseIndex = 0; bpPopulateVerses(); };
+    document.getElementById('bpVerse').onchange = (e) => { bpCurrent.verseIndex = parseInt(e.target.value, 10) || 0; bpRenderPreview(); };
+    document.getElementById('bpInsertRef').onclick = () => bpInsert('ref');
+    document.getElementById('bpInsertText').onclick = () => bpInsert('text');
+    document.getElementById('biblePickerModal').addEventListener('click', (e) => {
+      if (e.target.id === 'biblePickerModal') document.getElementById('biblePickerModal').classList.remove('open');
     });
 
     initSession();
