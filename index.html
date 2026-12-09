@@ -255,7 +255,7 @@
 
     .resources-row {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(5, 1fr);
       gap: 10px;
     }
 
@@ -542,6 +542,11 @@
         font-size: 0.72rem;
       }
     }
+
+    .auth-field input:focus-visible, .auth-field select:focus-visible, .btn-auth-submit:focus-visible, .auth-tab:focus-visible, .resource-btn:focus-visible, .mobile-quick-btn:focus-visible, .btn-banner-action:focus-visible {
+      outline: 2px solid rgba(56,189,248,0.75);
+      outline-offset: 2px;
+    }
   </style>
 </head>
 <body>
@@ -558,6 +563,9 @@
       </a>
       <a href="https://www.chapellibrary.org/" target="_blank" rel="noopener noreferrer" class="mobile-quick-btn" title="Ir a Chapel Library">
         📚 Chapel
+      </a>
+      <a href="https://es.ligonier.org/" target="_blank" rel="noopener noreferrer" class="mobile-quick-btn" title="Ligonier en Español">
+        🌐 Ligonier
       </a>
       <button type="button" class="mobile-quick-btn mobile-share-btn btn-share-trigger" title="Compartir Comunidad">
         🔗 Compartir
@@ -585,7 +593,7 @@
     <!-- Columna Izquierda: Banner y Recursos (Web) -->
     <section class="showcase-column">
       <div class="brand-banner-container">
-        <img src="logo.jpeg" alt="Comunión Doctrinal - Teología Reformada" class="app-main-banner" onerror="if (this.src.indexOf('logo.jpeg') !== -1) { this.src='logo.jpg'; } else { this.style.display='none'; }">
+        <img src="logo.jpeg" alt="Comunión Doctrinal - Teología Reformada" class="app-main-banner" loading="eager" decoding="async" onerror="this.style.display='none';">
       </div>
 
       <div class="resources-row">
@@ -613,6 +621,14 @@
           <span class="resource-desc">Tratados y literatura confesional</span>
         </div>
 
+        <!-- Tarjeta 4: Ligonier en Español -->
+        <div class="resource-card">
+          <a href="https://es.ligonier.org/" target="_blank" rel="noopener noreferrer" class="resource-btn" title="Visitar Ligonier en Español">
+            🌐 Ligonier
+          </a>
+          <span class="resource-desc">Enseñanza bíblica y reformada en español</span>
+        </div>
+
         <!-- Tarjeta 4: Compartir Sitio -->
         <div class="resource-card">
           <button type="button" class="resource-btn btn-share-trigger" title="Compartir el sitio">
@@ -628,7 +644,8 @@
       <div class="auth-card">
         <div class="auth-header">
           <h1>Comunión Doctrinal</h1>
-          <p>Estudio de las Escrituras y comunión en la gracia</p>
+          <p>Chat cristiano reformado en vivo para estudio bíblico y comunión fraternal.</p>
+          <p style="margin-top:8px; font-size:0.78rem; color:#a8b7cf;">Invitado: acceso rápido · Registrado: perfil, GIFs e imágenes.</p>
         </div>
 
         <div class="auth-tabs">
