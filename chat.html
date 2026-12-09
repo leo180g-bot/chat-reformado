@@ -426,6 +426,7 @@
         <span class="online-status-dot"></span>
         <span id="userPillName">Conectando...</span>
       </div>
+      <div id="connStatus" style="font-size:0.72rem;color:#fbbf24;white-space:nowrap;">Conectando…</div>
     </div>
 
     <nav class="header-nav">
@@ -1361,6 +1362,19 @@
       }
     }
 
+    async function logModerationAction(action, targetUsername, details = {}) {
+      try {
+        if (!currentUser || !(currentUser.role === 'admin' || currentUser.role === 'moderator')) return;
+        await client.from('moderation_logs').insert([{
+          action,
+          actor_username: currentUser.username,
+          actor_id: currentUser.id || null,
+          target_username: targetUsername || null,
+          details
+        }]);
+      } catch (e) { /* no bloquear moderación si falta tabla/policy */ }
+    }
+
     async function updateMuteButtons(targetUser, isBot) {
       const btnMute = document.getElementById('btnMuteUser');
       const btnUnmute = document.getElementById('btnUnmuteUser');
@@ -1782,6 +1796,7 @@
       }
       appendSystemNotice(`🔇 ${nick} fue silenciado por 1 hora (hasta las ${formatClock(data)}).`);
       notifyMuteChange(nick);
+      logModerationAction('mute', nick, { minutes: MUTE_MINUTES });
     };
 
     document.getElementById('btnUnmuteUser').onclick = async () => {
@@ -1795,6 +1810,7 @@
       }
       appendSystemNotice(`🔊 Se quitó el silencio a ${nick}.`);
       notifyMuteChange(nick);
+      logModerationAction('unmute', nick, {});
     };
 
     document.getElementById('btnKickUser').onclick = async () => {
@@ -1821,6 +1837,7 @@
         : `🚫 ${nick} fue baneado por ${minutes} min y expulsado.`;
       appendSystemNotice(notice);
       notifyModerationEvent('mod_notice', { text: notice });
+      logModerationAction('ban', nick, { minutes, permanent: minutes === null });
     };
 
     document.getElementById('btnUnbanUser').onclick = async () => {
@@ -1835,6 +1852,7 @@
       const notice = `✅ Se quitó el ban a ${nick}.`;
       appendSystemNotice(notice);
       notifyModerationEvent('mod_notice', { text: notice });
+      logModerationAction('unban', nick, {});
     };
 
     document.getElementById('btnClearUserMsgs').onclick = async () => {
@@ -1857,6 +1875,7 @@
       });
       notifyModerationEvent('messages_cleared', { target: nick, by: currentUser.username });
       appendSystemNotice(`🗑️ Mensajes de ${nick} eliminados por moderación.`);
+      logModerationAction('clear_user_messages', nick, {});
     };
 
     document.getElementById('btnChangeRole').onclick = async () => {
@@ -1885,6 +1904,7 @@
       userRolesCache[nick.toLowerCase()] = role;
       notifyModerationEvent('role_changed', { target: nick, role, by: currentUser.username });
       appendSystemNotice(`👑 Rol de ${nick} actualizado a ${getRoleDisplayName(role)}.`);
+      logModerationAction('role_change', nick, { role });
     };
 
     // Modal Editar Perfil
@@ -2482,29 +2502,159 @@
       return div;
     }
 
+    let oldestLoadedAt = null;
+    let loadingOlder = false;
+
+    function ensureLoadMoreBtn() {
+      let btn = document.getElementById('btnLoadMoreMsgs');
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.id = 'btnLoadMoreMsgs';
+        btn.type = 'button';
+        btn.textContent = 'Cargar mensajes anteriores';
+        btn.style.cssText = 'align-self:center;margin:4px 0 10px;padding:8px 14px;border-radius:999px;border:1px solid #314463;background:#101a2d;color:#dbe8fb;cursor:pointer;font-size:0.78rem;font-weight:700;';
+        btn.onclick = loadOlderMessages;
+        messagesContainer.prepend(btn);
+      }
+      return btn;
+    }
+
     async function loadRecentMessages() {
-      const { data: messages } = await client
+      const { data: messages, error } = await client
         .from('messages')
         .select('*')
-        .order('created_at', { ascending: true })
+        .order('created_at', { ascending: false })
         .limit(60);
 
-      if (messages) {
-        messagesContainer.innerHTML = '';
-        lastRenderedMeta = null;
-        messages.forEach(m => appendMessage(m));
+      if (error || !messages) return;
+      const ordered = [...messages].reverse();
+      messagesContainer.innerHTML = '';
+      lastRenderedMeta = null;
+      ordered.forEach(m => appendMessage(m));
+      oldestLoadedAt = ordered.length ? ordered[0].created_at : null;
+      if (messages.length === 60) ensureLoadMoreBtn();
+    }
+
+    async function loadOlderMessages() {
+      if (loadingOlder || !oldestLoadedAt) return;
+      loadingOlder = true;
+      const btn = document.getElementById('btnLoadMoreMsgs');
+      if (btn) { btn.disabled = true; btn.textContent = 'Cargando...'; }
+      try {
+        const { data: messages, error } = await client
+          .from('messages')
+          .select('*')
+          .lt('created_at', oldestLoadedAt)
+          .order('created_at', { ascending: false })
+          .limit(60);
+        if (error || !messages || messages.length === 0) {
+          if (btn) btn.remove();
+          return;
+        }
+        const ordered = [...messages].reverse();
+        const prevHeight = messagesContainer.scrollHeight;
+        // render older messages above current content while preserving existing
+        const frag = document.createDocumentFragment();
+        // Temporarily render into a container to maintain grouping logic simply
+        const temp = document.createElement('div');
+        // We'll prepend in order using a simple approach: rebuild top block
+        // Easier: insert before first child after button
+        if (btn) btn.remove();
+        const anchor = messagesContainer.firstChild;
+        // Render older messages in sequence
+        const previousMetaBackup = lastRenderedMeta;
+        // For prepending, we render to fragment by temporarily using a container
+        const holder = document.createElement('div');
+        holder.style.display = 'contents';
+        // We need to render without messing current grouping; simplest: reset and rerender all? no.
+        // Simpler approach: insert nodes before anchor in order.
+        const savedMeta = lastRenderedMeta;
+        // Create nodes manually in order
+        const oldLastRenderedMeta = null;
+        let localMeta = null;
+        ordered.forEach(m => {
+          // build node using a lightweight copy of append logic
+          const senderNick = (m.username || 'Anónimo').trim();
+          const isSelf = senderNick.toLowerCase() === currentUser.username.toLowerCase();
+          const msgDate = new Date(m.created_at || Date.now());
+          // day separator handling (simple)
+          const key = getDayKey(msgDate);
+          if (!localMeta || localMeta.dayKey !== key) {
+            const sep = document.createElement('div');
+            sep.className = 'day-separator';
+            sep.textContent = getDayLabel(msgDate);
+            frag.appendChild(sep);
+            localMeta = { dayKey: key, sender: null, kind: null, ts: 0 };
+          }
+          const kind = isSelf ? 'self' : 'other';
+          const ts = msgDate.getTime();
+          const canGroup = localMeta && localMeta.sender === senderNick.toLowerCase() && localMeta.kind === kind && localMeta.dayKey === key && (ts - localMeta.ts) < 5 * 60 * 1000;
+          const div = document.createElement('div');
+          div.className = `message-item ${kind}${canGroup ? ' grouped' : ''}`;
+          if (m.id) div.dataset.msgId = String(m.id);
+          const timeStr = msgDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          let effectiveRole = isSelf ? currentUser.role : (userRolesCache[senderNick.toLowerCase()] || normalizeRole(m.role));
+          let parsed = parseIncomingPayload(m.content);
+          if (m.image_url && isAllowedMediaUrl(m.image_url)) parsed = { isGif: true, gifUrl: m.image_url };
+          let bodyHtml = '';
+          if (parsed.isGif && effectiveRole === 'guest') bodyHtml = `<em style="color:var(--text-muted);">🔒 Contenido multimedia no disponible para invitados.</em>`;
+          else if (parsed.isGif) { const safeUrl = escapeHTML(parsed.gifUrl); bodyHtml = `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer"><img src="${safeUrl}" alt="Imagen compartida" class="msg-gif-img" referrerpolicy="no-referrer" loading="lazy"></a>`; }
+          else bodyHtml = escapeHTML(parsed.text);
+          const safeRole = normalizeRole(effectiveRole);
+          const roleClass = ['admin','moderator','member','novice','guest','bot'].includes(safeRole) ? safeRole : 'novice';
+          const canDelete = !!(currentUser && (currentUser.role === 'admin' || currentUser.role === 'moderator') && m.id);
+          div.innerHTML = `
+            <div class="msg-header">
+              <span class="msg-avatar">${escapeHTML(getInitial(senderNick))}</span>
+              <span class="msg-sender" data-nick="${escapeHTML(senderNick)}">${escapeHTML(senderNick)}</span>
+              <span class="msg-role-tag role-${roleClass}">${escapeHTML(getRoleDisplayName(roleClass))}</span>
+              <span class="msg-time">${timeStr}</span>
+              ${canDelete ? `<button type="button" class="btn-delete-msg" title="Eliminar mensaje">🗑️</button>` : ''}
+            </div>
+            <div class="msg-body" ${parsed.styleAttr || ''}>${bodyHtml}</div>
+            <div class="msg-time-hover">${timeStr}</div>`;
+          div.querySelector('.msg-sender').onclick = () => openUserActionModal({ username: senderNick, role: effectiveRole, doctrine: m.doctrine || 'Reformada' });
+          const delBtn = div.querySelector('.btn-delete-msg');
+          if (delBtn) delBtn.onclick = async (e) => { e.stopPropagation(); if (!confirm('¿Eliminar este mensaje?')) return; const { error: delErr } = await client.from('messages').delete().eq('id', m.id); if (delErr) { alert('No se pudo eliminar el mensaje: ' + (delErr.message || 'error desconocido')); return; } div.remove(); notifyModerationEvent('message_deleted', { id: m.id }); };
+          frag.appendChild(div);
+          localMeta = { dayKey: key, sender: senderNick.toLowerCase(), kind, ts };
+        });
+        messagesContainer.prepend(frag);
+        oldestLoadedAt = ordered[0].created_at;
+        if (messages.length === 60) ensureLoadMoreBtn();
+        // preserve scroll position
+        messagesContainer.scrollTop = messagesContainer.scrollHeight - prevHeight;
+      } finally {
+        loadingOlder = false;
+        const b = document.getElementById('btnLoadMoreMsgs');
+        if (b) { b.disabled = false; b.textContent = 'Cargar mensajes anteriores'; }
       }
+    }
+
+    function setConnStatus(text, color) {
+      const el = document.getElementById('connStatus');
+      if (!el) return;
+      el.textContent = text;
+      el.style.color = color || '#fbbf24';
     }
 
     function subscribeToMessages() {
       client
         .channel('public_chat_messages')
         .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
+          if (!payload?.new) return;
+          // evitar duplicados
+          if (payload.new.id && messagesContainer.querySelector(`[data-msg-id="${CSS.escape(String(payload.new.id))}"]`)) return;
           if (payload.new.username.toLowerCase() !== currentUser.username.toLowerCase()) {
             appendMessage(payload.new);
           }
         })
-        .subscribe();
+        .subscribe((status) => {
+          if (status === 'SUBSCRIBED') setConnStatus('Conectado', '#86efac');
+          else if (status === 'CHANNEL_ERROR') setConnStatus('Error de conexión', '#fca5a5');
+          else if (status === 'TIMED_OUT') setConnStatus('Reconectando…', '#fbbf24');
+          else if (status === 'CLOSED') setConnStatus('Desconectado', '#fca5a5');
+        });
     }
 
     document.getElementById('chatForm').addEventListener('submit', async (e) => {
@@ -2600,6 +2750,7 @@
       appendSystemNotice('🧹 El historial del chat fue borrado por moderación.');
       notifyModerationEvent('chat_cleared', { by: currentUser.username });
       notifyModerationEvent('mod_notice', { text: '🧹 El historial del chat fue borrado por moderación.' });
+      logModerationAction('clear_all_messages', null, {});
     }
 
     document.getElementById('btnClearAllMsgsDesktop').onclick = clearAllMessages;
