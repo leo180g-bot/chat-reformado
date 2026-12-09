@@ -738,8 +738,12 @@
             <select id="bpChapter" style="width:100%;margin-top:4px;padding:9px 10px;border-radius:8px;border:1px solid #314463;background:#0f182a;color:var(--text-main);"></select>
           </div>
           <div>
-            <label style="font-size:0.78rem;color:var(--text-muted);font-weight:700;">Versículo</label>
+            <label style="font-size:0.78rem;color:var(--text-muted);font-weight:700;">Desde versículo</label>
             <select id="bpVerse" style="width:100%;margin-top:4px;padding:9px 10px;border-radius:8px;border:1px solid #314463;background:#0f182a;color:var(--text-main);"></select>
+          </div>
+          <div>
+            <label style="font-size:0.78rem;color:var(--text-muted);font-weight:700;">Hasta versículo</label>
+            <select id="bpVerseEnd" style="width:100%;margin-top:4px;padding:9px 10px;border-radius:8px;border:1px solid #314463;background:#0f182a;color:var(--text-main);"></select>
           </div>
         </div>
         <div id="bpPreview" style="padding:12px;background:#0f182a;border:1px dashed #3a4f73;border-radius:10px;min-height:72px;color:#f3f7ff;line-height:1.55;font-size:0.9rem;">Selecciona un pasaje para ver la vista previa.</div>
@@ -2955,7 +2959,7 @@ ${HASHTAGS}`;
       RVSBT18: 'https://raw.githubusercontent.com/leo180g-bot/Biblia-APP/main/RVSBT18.json'
     };
     const bibleJsonCache = {};
-    let bpCurrent = { version: 'RVR1960', bookIndex: 0, chapterIndex: 0, verseIndex: 0 };
+    let bpCurrent = { version: 'RVR1960', bookIndex: 0, chapterIndex: 0, verseIndex: 0, verseEndIndex: 0 };
 
     async function loadBibleJson(version) {
       if (bibleJsonCache[version]) return bibleJsonCache[version];
@@ -2967,19 +2971,13 @@ ${HASHTAGS}`;
       return data;
     }
 
-    function bpGetBooks(data) {
-      return Array.isArray(data.books) ? data.books : [];
-    }
-    function bpGetChapters(book) {
-      return Array.isArray(book.chapters) ? book.chapters : [];
-    }
+    function bpGetBooks(data) { return Array.isArray(data.books) ? data.books : []; }
+    function bpGetChapters(book) { return Array.isArray(book.chapters) ? book.chapters : []; }
     function bpGetVerses(chapter) {
       const items = Array.isArray(chapter.items) ? chapter.items : [];
       return items.filter(it => it.type === 'verse' && Array.isArray(it.verse_numbers) && it.verse_numbers.length);
     }
-    function bpVerseText(v) {
-      return (Array.isArray(v.lines) ? v.lines.join(' ') : '').replace(/<[^>]*>/g, '').trim();
-    }
+    function bpVerseText(v) { return (Array.isArray(v.lines) ? v.lines.join(' ') : '').replace(/<[^>]*>/g, '').trim(); }
 
     async function openBiblePicker() {
       closeAllToolPopups();
@@ -3035,16 +3033,25 @@ ${HASHTAGS}`;
       const chapter = bpGetChapters(book)[bpCurrent.chapterIndex] || {};
       const verses = bpGetVerses(chapter);
       const verseSel = document.getElementById('bpVerse');
+      const verseEndSel = document.getElementById('bpVerseEnd');
       verseSel.innerHTML = '';
+      verseEndSel.innerHTML = '';
       verses.forEach((v, i) => {
         const n = v.verse_numbers[0];
         const opt = document.createElement('option');
         opt.value = String(i);
         opt.textContent = 'Versículo ' + n;
         verseSel.appendChild(opt);
+        const opt2 = opt.cloneNode(true);
+        verseEndSel.appendChild(opt2);
       });
       bpCurrent.verseIndex = Math.min(bpCurrent.verseIndex, Math.max(0, verses.length - 1));
-      if (verses.length) verseSel.value = String(bpCurrent.verseIndex);
+      bpCurrent.verseEndIndex = Math.min(bpCurrent.verseEndIndex ?? bpCurrent.verseIndex, Math.max(0, verses.length - 1));
+      if (bpCurrent.verseEndIndex < bpCurrent.verseIndex) bpCurrent.verseEndIndex = bpCurrent.verseIndex;
+      if (verses.length) {
+        verseSel.value = String(bpCurrent.verseIndex);
+        verseEndSel.value = String(bpCurrent.verseEndIndex);
+      }
       bpRenderPreview();
     }
 
@@ -3053,29 +3060,34 @@ ${HASHTAGS}`;
       const book = bpGetBooks(data)[bpCurrent.bookIndex] || {};
       const chapter = bpGetChapters(book)[bpCurrent.chapterIndex] || {};
       const verses = bpGetVerses(chapter);
-      const v = verses[bpCurrent.verseIndex];
-      if (!v) return null;
+      if (!verses.length) return null;
+      const start = Math.max(0, Math.min(bpCurrent.verseIndex, verses.length - 1));
+      const end = Math.max(start, Math.min(bpCurrent.verseEndIndex, verses.length - 1));
+      const selected = verses.slice(start, end + 1);
       const bookName = book.human || book.usfm || 'Libro';
       const chapNum = (chapter.human || '').match(/(\d+)/)?.[1] || (bpCurrent.chapterIndex + 1);
-      const verseNum = v.verse_numbers[0];
-      const text = bpVerseText(v);
+      const vStart = selected[0].verse_numbers[0];
+      const vEnd = selected[selected.length - 1].verse_numbers[0];
+      const text = selected.map(v => bpVerseText(v)).filter(Boolean).join(' ');
       const versionTag = bpCurrent.version;
-      return { bookName, chapNum, verseNum, text, versionTag };
+      return { bookName, chapNum, vStart, vEnd, text, versionTag };
     }
 
     function bpRenderPreview() {
       const ref = bpGetCurrentRef();
       const preview = document.getElementById('bpPreview');
       if (!ref) { preview.textContent = 'No hay versículo disponible.'; return; }
-      preview.innerHTML = `<strong>${escapeHTML(ref.bookName)} ${escapeHTML(String(ref.chapNum))}:${escapeHTML(String(ref.verseNum))} (${escapeHTML(ref.versionTag)})</strong><br><span style="color:#f6d36a;">"${escapeHTML(ref.text)}"</span>`;
+      const range = ref.vStart === ref.vEnd ? `${ref.vStart}` : `${ref.vStart}-${ref.vEnd}`;
+      preview.innerHTML = `<strong>${escapeHTML(ref.bookName)} ${escapeHTML(String(ref.chapNum))}:${escapeHTML(String(range))} (${escapeHTML(ref.versionTag)})</strong><br><span style="color:#f6d36a;">"${escapeHTML(ref.text)}"</span>`;
     }
 
     function bpInsert(mode) {
       const ref = bpGetCurrentRef();
       if (!ref) return;
+      const range = ref.vStart === ref.vEnd ? `${ref.vStart}` : `${ref.vStart}-${ref.vEnd}`;
       const citation = mode === 'ref'
-        ? `${ref.bookName} ${ref.chapNum}:${ref.verseNum} (${ref.versionTag})`
-        : `«${ref.text}» (${ref.bookName} ${ref.chapNum}:${ref.verseNum} - ${ref.versionTag})`;
+        ? `${ref.bookName} ${ref.chapNum}:${range} (${ref.versionTag})`
+        : `«${ref.text}» (${ref.bookName} ${ref.chapNum}:${range} - ${ref.versionTag})`;
       const input = document.getElementById('msgInput');
       const sep = input.value && !input.value.endsWith(' ') ? ' ' : '';
       input.value = (input.value || '') + sep + citation;
@@ -3085,10 +3097,11 @@ ${HASHTAGS}`;
 
     document.getElementById('btnOpenBiblePicker').onclick = openBiblePicker;
     document.getElementById('btnCloseBiblePicker').onclick = () => document.getElementById('biblePickerModal').classList.remove('open');
-    document.getElementById('bpVersion').onchange = (e) => { bpCurrent.bookIndex = 0; bpCurrent.chapterIndex = 0; bpCurrent.verseIndex = 0; bpLoadVersion(e.target.value); };
-    document.getElementById('bpBook').onchange = (e) => { bpCurrent.bookIndex = parseInt(e.target.value, 10) || 0; bpCurrent.chapterIndex = 0; bpCurrent.verseIndex = 0; bpPopulateChapters(); };
-    document.getElementById('bpChapter').onchange = (e) => { bpCurrent.chapterIndex = parseInt(e.target.value, 10) || 0; bpCurrent.verseIndex = 0; bpPopulateVerses(); };
-    document.getElementById('bpVerse').onchange = (e) => { bpCurrent.verseIndex = parseInt(e.target.value, 10) || 0; bpRenderPreview(); };
+    document.getElementById('bpVersion').onchange = (e) => { bpCurrent.bookIndex = 0; bpCurrent.chapterIndex = 0; bpCurrent.verseIndex = 0; bpCurrent.verseEndIndex = 0; bpLoadVersion(e.target.value); };
+    document.getElementById('bpBook').onchange = (e) => { bpCurrent.bookIndex = parseInt(e.target.value, 10) || 0; bpCurrent.chapterIndex = 0; bpCurrent.verseIndex = 0; bpCurrent.verseEndIndex = 0; bpPopulateChapters(); };
+    document.getElementById('bpChapter').onchange = (e) => { bpCurrent.chapterIndex = parseInt(e.target.value, 10) || 0; bpCurrent.verseIndex = 0; bpCurrent.verseEndIndex = 0; bpPopulateVerses(); };
+    document.getElementById('bpVerse').onchange = (e) => { bpCurrent.verseIndex = parseInt(e.target.value, 10) || 0; if (bpCurrent.verseEndIndex < bpCurrent.verseIndex) { bpCurrent.verseEndIndex = bpCurrent.verseIndex; document.getElementById('bpVerseEnd').value = String(bpCurrent.verseEndIndex); } bpRenderPreview(); };
+    document.getElementById('bpVerseEnd').onchange = (e) => { bpCurrent.verseEndIndex = parseInt(e.target.value, 10) || 0; if (bpCurrent.verseEndIndex < bpCurrent.verseIndex) { bpCurrent.verseEndIndex = bpCurrent.verseIndex; document.getElementById('bpVerseEnd').value = String(bpCurrent.verseEndIndex); } bpRenderPreview(); };
     document.getElementById('bpInsertRef').onclick = () => bpInsert('ref');
     document.getElementById('bpInsertText').onclick = () => bpInsert('text');
     document.getElementById('biblePickerModal').addEventListener('click', (e) => {
