@@ -2116,7 +2116,7 @@
       });
     }
 
-    function startPrivateChatWith(partnerNick) {
+    async function startPrivateChatWith(partnerNick) {
       activePrivatePartner = partnerNick;
       document.getElementById('privatePartnerNick').textContent = partnerNick;
       privatesContactsView.style.display = 'none';
@@ -2124,6 +2124,11 @@
       privatesModal.classList.add('open');
 
       markConversationAsRead(partnerNick);
+      // Cargar desde DB si está disponible (privados reales)
+      const dbMsgs = await loadPrivateConversationFromDb(partnerNick);
+      if (dbMsgs) {
+        localStorage.setItem(getPrivateStorageKey(partnerNick), JSON.stringify(dbMsgs));
+      }
       renderPrivateHistory();
       checkUnreadPrivatesTotal();
     }
@@ -2169,11 +2174,45 @@
       privateMessagesList.scrollTop = privateMessagesList.scrollHeight;
     }
 
+    async function savePrivateMessageToDb(msg) {
+      try {
+        const payload = {
+          sender_id: currentUser.id && /^[0-9a-f-]{36}$/i.test(currentUser.id) ? currentUser.id : null,
+          sender_username: msg.sender,
+          receiver_username: msg.receiver,
+          content: msg.text
+        };
+        const { error } = await client.from('private_messages').insert([payload]);
+        return !error;
+      } catch (e) { return false; }
+    }
+
+    async function loadPrivateConversationFromDb(partnerNick) {
+      try {
+        const me = currentUser.username;
+        const { data, error } = await client
+          .from('private_messages')
+          .select('id,sender_username,receiver_username,content,created_at')
+          .or(`and(sender_username.ilike.${me},receiver_username.ilike.${partnerNick}),and(sender_username.ilike.${partnerNick},receiver_username.ilike.${me})`)
+          .order('created_at', { ascending: true })
+          .limit(100);
+        if (error || !data) return null;
+        return data.map(m => ({
+          sender: m.sender_username,
+          receiver: m.receiver_username,
+          text: m.content,
+          time: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          read: true
+        }));
+      } catch (e) { return null; }
+    }
+
     document.getElementById('privateSendForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const input = document.getElementById('privateMsgInput');
       const text = input.value.trim();
       if (!text || !activePrivatePartner) return;
+      if (await checkBanned()) { await enforceBanIfNeeded(); return; }
       if (await checkMuted()) { alert(muteMessage()); return; }
 
       input.value = '';
@@ -2194,6 +2233,9 @@
       renderPrivateHistory();
       playSound('outgoing');
 
+      // Persistir en DB (privado real). Si falla por tabla/policy, queda fallback local+broadcast.
+      savePrivateMessageToDb(newMsg).catch(() => {});
+
       if (privateBroadcastChannel) {
         await privateBroadcastChannel.send({
           type: 'broadcast',
@@ -2207,7 +2249,7 @@
       privateBroadcastChannel = client.channel('direct_messages_broadcast');
 
       privateBroadcastChannel
-        .on('broadcast', { event: 'direct_message' }, ({ payload }) => {
+        .on('broadcast', { event: 'direct_message' }, async ({ payload }) => {
           if (!payload || !payload.receiver || !payload.sender) return;
 
           const myNick = currentUser.username.trim().toLowerCase();
@@ -2227,6 +2269,11 @@
 
             if (isModalOpen && isChattingWithSender) {
               markConversationAsRead(payload.sender);
+              // Intentar render desde DB para mantener consistencia
+              const dbMsgs = await loadPrivateConversationFromDb(payload.sender);
+              if (dbMsgs) {
+                localStorage.setItem(key, JSON.stringify(dbMsgs));
+              }
               renderPrivateHistory();
             } else {
               unreadPrivatesCount++;
